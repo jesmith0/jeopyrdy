@@ -22,6 +22,24 @@ JARCHIVE_IMAGE = re.compile(r'<a href="(https?://[^"]+\.jpg)"', re.IGNORECASE)
 
 # image types pygame can load that Wikipedia thumbnails use (svg thumbnails are png)
 WIKI_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif")
+WIKI_PHOTO_EXTS = (".jpg", ".jpeg")
+
+# filename tokens that usually indicate text/graphics spelling out the answer
+WIKI_TEXT_IMAGE_WORDS = frozenset(
+    {
+        "logo",
+        "wordmark",
+        "title",
+        "titlecard",
+        "cover",
+        "poster",
+        "sign",
+        "banner",
+    }
+)
+
+# non-image Wikimedia file types whose thumbnails render document/media frames
+WIKI_SKIP_SOURCE_EXTS = (".pdf", ".djvu", ".ogg", ".ogv", ".oga", ".webm", ".mp3", ".wav", ".flac")
 
 WIKI_API = "https://en.wikipedia.org/w/api.php"
 WIKI_THUMB_SIZE = 400  # px; images are drawn 200px high
@@ -124,19 +142,114 @@ def is_disambiguation(page):
     return "disambiguation" in page.get("pageprops", {})
 
 
-# LEAD IMAGE THUMBNAIL URL FOR THE PAGE MATCHING query, OR None
-# The exact title (following redirects) wins; if that page exists, use its
-# lead image or nothing, since a search could land on a different topic. Only
-# when there's no such page, or it's a disambiguation page, take the first
-# search result that has an image.
+def _wiki_image_ext(url):
+    return os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower()
+
+
+def _wiki_image_stem(url):
+    name = os.path.basename(urllib.parse.unquote(urllib.parse.urlsplit(url).path))
+    return re.sub(r"^\d+px-", "", name)
+
+
+def _normalize_tokens(text):
+    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text)
+    text = re.sub(r"['\u2019]", "", text)
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _contains_subsequence(haystack, needle):
+    n = len(needle)
+    return any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
+
+
+def is_photo_url(url):
+    if _wiki_image_ext(url) not in WIKI_PHOTO_EXTS:
+        return False
+    lower_name = _wiki_image_stem(url).lower()
+    return not any(skip + "." in lower_name or lower_name.endswith(skip) for skip in WIKI_SKIP_SOURCE_EXTS)
+
+
+def is_revealing_image(url, query):
+    name = _wiki_image_stem(url)
+    lower_name = name.lower()
+    if any(skip + "." in lower_name or lower_name.endswith(skip) for skip in WIKI_SKIP_SOURCE_EXTS):
+        return True
+
+    stem = re.sub(r"\.(svg\.)?(jpe?g|png|gif)$", "", name, flags=re.IGNORECASE)
+    file_tokens = _normalize_tokens(stem)
+    if any(tok in WIKI_TEXT_IMAGE_WORDS for tok in file_tokens):
+        return True
+
+    # non-photo graphics (PNG/SVG/GIF) whose filename contains the response are
+    # typically title cards or wordmarks, whereas JPG photos are usually named
+    # after the subject (e.g. Julianne_Moore.jpg)
+    if not is_photo_url(url):
+        query_tokens = _normalize_tokens(query)
+        if len(query_tokens) > 1 and query_tokens[0] in ("a", "an", "the"):
+            query_tokens = query_tokens[1:]
+        if query_tokens and _contains_subsequence(file_tokens, query_tokens):
+            return True
+
+    return False
+
+
+def select_wiki_image(urls, query):
+    usable = [url for url in urls if _wiki_image_ext(url) in WIKI_IMAGE_EXTS and not is_revealing_image(url, query)]
+    for url in usable:
+        if is_photo_url(url):
+            return url
+    return usable[0] if usable else None
+
+
+# QUERY THE MEDIAWIKI API FOR ALL IMAGES ON A PAGE
+def wiki_page_images(title):
+    params = {
+        "action": "query",
+        "format": "json",
+        "formatversion": "2",
+        "titles": title,
+        "generator": "images",
+        "gimlimit": "20",
+        "prop": "imageinfo",
+        "iiprop": "url",
+        "iiurlwidth": str(WIKI_THUMB_SIZE),
+    }
+    data = fetch_json(WIKI_API + "?" + urllib.parse.urlencode(params))
+    urls = []
+    for page in data.get("query", {}).get("pages", []):
+        for info in page.get("imageinfo", []):
+            url = info.get("thumburl") or info.get("url")
+            if url:
+                urls.append(url)
+    return urls
+
+
+def pick_page_image(page, query):
+    lead = page.get("thumbnail", {}).get("source")
+    if not lead:
+        return None
+    if is_photo_url(lead) and not is_revealing_image(lead, query):
+        return lead
+
+    candidates = [lead, *wiki_page_images(page["title"])]
+    return select_wiki_image(candidates, query)
+
+
+# IMAGE THUMBNAIL URL FOR THE PAGE MATCHING query, OR None
+# The exact title (following redirects) wins; if that page exists, use a
+# non-revealing image from it or nothing, since a search could land on a
+# different topic. Only when there's no such page, or it's a disambiguation
+# page, take the first search result with a suitable image.
 def wiki_image_url(query):
     for page in wiki_query(titles=query):
         if not page.get("missing") and not page.get("invalid") and not is_disambiguation(page):
-            return page.get("thumbnail", {}).get("source")
+            return pick_page_image(page, query)
 
     for page in wiki_query(generator="search", gsrsearch=query, gsrlimit="5"):
         if not is_disambiguation(page) and "thumbnail" in page:
-            return page["thumbnail"]["source"]
+            url = pick_page_image(page, query)
+            if url:
+                return url
 
     return None
 
