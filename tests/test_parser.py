@@ -1,5 +1,7 @@
 """Offline tests for j-archive parsing and game setup (#23)."""
 
+from pathlib import Path
+
 import pytest
 from jarchive_pages import all_clue_ids, clue_text, game_pages, response_text
 
@@ -7,6 +9,7 @@ import constants
 import util
 
 MEDIA_URL = "https://www.j-archive.com/media/2024-09-10_J_02.jpg"
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def parse(**kwargs):
@@ -94,6 +97,38 @@ def test_empty_page_is_incomplete():
     assert not game.is_complete
 
 
+# --- latest game discovery ---------------------------------------------------
+
+
+def home_page_lines():
+    # saved j-archive front page: latest show #9691 is game 9609, a featured
+    # older show (#9096, game 8923) is linked alongside it
+    return (FIXTURES / "jarchive_home.html").read_text(encoding="utf-8").splitlines()
+
+
+def test_latest_game_is_highest_game_id_on_front_page(monkeypatch):
+    requested = []
+    monkeypatch.setattr(util, "fetch_lines", lambda url: requested.append(url) or home_page_lines())
+
+    assert util.latest_game() == 9609
+    assert requested == [constants.WEB_ADDR_HOME]
+
+
+def test_latest_game_falls_back_when_front_page_is_unreachable(monkeypatch):
+    def fail(url):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(util, "fetch_lines", fail)
+
+    assert util.latest_game() == constants.MAX_GAME == 6861
+
+
+def test_latest_game_falls_back_when_front_page_links_no_games(monkeypatch):
+    monkeypatch.setattr(util, "fetch_lines", lambda url: ["<html><body>Maintenance</body></html>"])
+
+    assert util.latest_game() == constants.MAX_GAME
+
+
 # --- lib_setup retries -------------------------------------------------------
 
 
@@ -103,6 +138,7 @@ class FakeArchive:
     def __init__(self, games):
         self.games = games
         self.fetched = []
+        self.bounds = []
 
     def __call__(self, url):
         page, game_num = url.split("game_id=")
@@ -117,12 +153,19 @@ class FakeArchive:
 def archive(monkeypatch, tmp_path):
     monkeypatch.setattr(constants, "TEMP_PATH", str(tmp_path))
 
-    def install(games, picks, forced=None):
+    def install(games, picks, forced=None, home_lines=None):
         fake = FakeArchive(games)
-        monkeypatch.setattr(util, "fetch_lines", fake)
+
+        def fetch_lines(url):
+            # the front page tells lib_setup how large the random game pool is
+            if "game_id=" not in url:
+                return home_page_lines() if home_lines is None else home_lines
+            return fake(url)
+
+        monkeypatch.setattr(util, "fetch_lines", fetch_lines)
         monkeypatch.setattr(constants, "FORCE_GAME", forced)
         picks = iter(picks)
-        monkeypatch.setattr(util.random, "randint", lambda a, b: next(picks))
+        monkeypatch.setattr(util.random, "randint", lambda a, b: fake.bounds.append((a, b)) or next(picks))
         resources = []
         monkeypatch.setattr(util, "fetch_resources", lambda game: resources.append(game) or [None] * 61)
         return fake, resources
@@ -182,3 +225,32 @@ def test_setup_clears_previous_games_images(archive, tmp_path):
     util.lib_setup()
 
     assert not (tmp_path / "wiki7.jpg").exists()
+
+
+def test_setup_can_pick_games_newer_than_the_old_constant(archive):
+    fake, _ = archive(games={9609: game_pages(title="Show #9691")}, picks=[9609])
+
+    lib, info = util.lib_setup()
+
+    assert info == ["SHOW #9691"]
+    assert len(lib) == 3
+    assert fake.bounds == [(1, 9609)]  # the pool now reaches the latest game, not just MAX_GAME
+    assert fake.fetched == [9609, 9609]
+
+
+def test_setup_uses_constant_fallback_when_front_page_is_empty(archive):
+    fake, _ = archive(games={6861: game_pages(title="Show #8275")}, picks=[6861], home_lines=[])
+
+    _, info = util.lib_setup()
+
+    assert info == ["SHOW #8275"]
+    assert fake.bounds == [(1, 6861)]
+
+
+def test_setup_does_not_read_front_page_for_a_forced_game(archive):
+    fake, _ = archive(games={6500: game_pages(title="Show #6500")}, picks=[], forced=6500)
+
+    _, info = util.lib_setup()
+
+    assert info == ["SHOW #6500"]
+    assert fake.bounds == []

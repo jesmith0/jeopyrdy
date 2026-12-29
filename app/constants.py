@@ -4,6 +4,7 @@ import pygame
 
 # game information
 ################
+# Fallback used when the latest game can't be read from the j-archive front page
 MAX_GAME = 6861
 NUM_SPRITES = 11
 NUM_PLAYERS = 4
@@ -22,6 +23,7 @@ os.makedirs(TEMP_PATH, exist_ok=True)
 
 WEB_ADDR_CLUE = "https://j-archive.com/showgame.php?game_id="
 WEB_ADDR_RESP = "https://j-archive.com/showgameresponses.php?game_id="
+WEB_ADDR_HOME = "https://j-archive.com/"
 
 # identifies the game to web services (Wikimedia rejects default Python agents)
 USER_AGENT = "jeopyrdy/0.2 (+https://github.com/jesmith0/jeopyrdy)"
