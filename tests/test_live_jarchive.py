@@ -40,3 +40,11 @@ def test_game_with_unrevealed_clues_is_detected():
     game = fetch(4705)  # Show #794: 56 of 61 clues revealed
     assert not game.is_complete
     assert len(game.clues) == len(game.responses) == 56
+
+
+def test_latest_game_is_discoverable_and_past_the_old_constant():
+    latest = util.latest_game()
+
+    assert latest > constants.MAX_GAME
+    page = util.fetch_lines(constants.WEB_ADDR_CLUE + str(latest))
+    assert any('id="game_title"' in line for line in page)

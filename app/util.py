@@ -247,6 +247,26 @@ def parse_jarchive(game_num):
     )
 
 
+# GAME LINKS ON THE J-ARCHIVE FRONT PAGE (the latest show and a featured older one)
+JARCHIVE_GAME = re.compile(r"showgame\.php\?game_id=(\d+)")
+
+
+# HIGHEST GAME ID LINKED FROM THE J-ARCHIVE FRONT PAGE, OR MAX_GAME IF IT CAN'T BE READ
+def latest_game():
+    try:
+        lines = fetch_lines(constants.WEB_ADDR_HOME)
+    except (OSError, ValueError) as e:  # network errors, timeouts, bad encoding
+        log.warning("could not read the latest game from j-archive: %s", e)
+        return constants.MAX_GAME
+
+    ids = [int(game_id) for line in lines for game_id in JARCHIVE_GAME.findall(line)]
+    if not ids:
+        log.warning("no games found on the j-archive front page; using game %s", constants.MAX_GAME)
+        return constants.MAX_GAME
+
+    return max(ids)
+
+
 # DOWNLOAD CLUE IMAGES (j-archive, falling back to a Wikipedia image of the response)
 def fetch_resources(game):
     res = []
@@ -306,8 +326,11 @@ def lib_setup(max_attempts=MAX_SETUP_ATTEMPTS):
     # covers games abandoned with Backspace, which never reach the exit cleanup
     clear_temp_files()
 
+    # only ask j-archive for the game pool when a random game is needed
+    max_game = 0 if constants.FORCE_GAME else latest_game()
+
     for _ in range(max_attempts):
-        game_num = constants.FORCE_GAME or random.randint(1, constants.MAX_GAME)
+        game_num = constants.FORCE_GAME or random.randint(1, max_game)
 
         try:
             game = parse_jarchive(game_num)
