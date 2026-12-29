@@ -105,7 +105,20 @@ MOORE_THUMB = (
 )
 REINDEER_THUMB = "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/96/Reinbukken.jpg/500px-Reinbukken.jpg" + UTM
 RIDERS_THUMB = "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/cd/RoughRiders.jpeg/500px-RoughRiders.jpeg" + UTM
-LOGO_THUMB = "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/aa/Logo.svg/500px-Logo.svg.png" + UTM
+DIAGRAM_THUMB = "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/aa/Diagram.svg/500px-Diagram.svg.png" + UTM
+HOGAN_LOGO = (
+    "https://thumb.wikimedia.org/wikipedia/en/thumb/1/12/Hogan%27s_Heroes_logo.png/400px-Hogan%27s_Heroes_logo.png"
+    + UTM
+)
+HOGAN_PHOTO = (
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7c/Hogans_Heroes_cast.jpg/400px-Hogans_Heroes_cast.jpg" + UTM
+)
+LOGO_ONLY = (
+    "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/aa/Acme_wordmark.svg/400px-Acme_wordmark.svg.png" + UTM
+)
+CHART_PNG = "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/bb/Orbit_chart.png/400px-Orbit_chart.png" + UTM
+PLANET_JPG = "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/cc/Planet_view.jpg/400px-Planet_view.jpg" + UTM
+TITLE_CARD_PNG = "https://thumb.wikimedia.org/wikipedia/en/thumb/5/55/Seinfeld.png/400px-Seinfeld.png" + UTM
 
 
 def page(title, thumb=None, **extra):
@@ -115,6 +128,10 @@ def page(title, thumb=None, **extra):
     return p
 
 
+def image_page(thumb_url):
+    return {"ns": 6, "title": "File:stub", "imageinfo": [{"thumburl": thumb_url, "url": thumb_url}]}
+
+
 TITLES = {
     "Julianne Moore": [page("Julianne Moore", MOORE_THUMB, pageid=243685)],
     # redirect: caribou -> Reindeer
@@ -122,7 +139,17 @@ TITLES = {
     "Guard": [page("Guard", pageid=181708, pageprops={"disambiguation": ""})],
     "the Rough Riders": [page("The Rough Riders", missing=True)],
     "Imageless Topic": [page("Imageless Topic", pageid=1)],
-    "Some Logo": [page("Some Logo", LOGO_THUMB, pageid=2)],
+    "Some Diagram": [page("Some Diagram", DIAGRAM_THUMB, pageid=2)],
+    "Hogan's Heroes": [page("Hogan's Heroes", HOGAN_LOGO, pageid=3)],
+    "Acme Corp": [page("Acme Corp", LOGO_ONLY, pageid=4)],
+    "Kepler-22b": [page("Kepler-22b", CHART_PNG, pageid=5)],
+    "Seinfeld": [page("Seinfeld", TITLE_CARD_PNG, pageid=6)],
+}
+PAGE_IMAGES = {
+    "Hogan's Heroes": [image_page(HOGAN_LOGO), image_page(HOGAN_PHOTO)],
+    "Acme Corp": [image_page(LOGO_ONLY)],
+    "Kepler-22b": [image_page(CHART_PNG), image_page(PLANET_JPG)],
+    "Seinfeld": [image_page(TITLE_CARD_PNG)],
 }
 SEARCHES = {
     "the Rough Riders": [
@@ -143,18 +170,23 @@ def wiki_api(web, monkeypatch):
         params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
         queries.append(params)
         assert url.startswith(util.WIKI_API)
-        assert params["prop"] == "pageimages|pageprops" and params["redirects"] == "1"
-        if "titles" in params:
-            pages = TITLES.get(params["titles"], [page(params["titles"], missing=True)])
+        if params.get("generator") == "images":
+            assert params["prop"] == "imageinfo"
+            pages = PAGE_IMAGES.get(params["titles"], [])
         else:
-            # search results arrive unordered; rank is in "index"
-            pages = list(reversed(SEARCHES.get(params["gsrsearch"], [])))
+            assert params["prop"] == "pageimages|pageprops" and params["redirects"] == "1"
+            if "titles" in params:
+                pages = TITLES.get(params["titles"], [page(params["titles"], missing=True)])
+            else:
+                # search results arrive unordered; rank is in "index"
+                pages = list(reversed(SEARCHES.get(params["gsrsearch"], [])))
         return {"batchcomplete": True, "query": {"pages": pages}}
 
     monkeypatch.setattr(util, "fetch_json", fake_fetch_json)
-    for thumb in (MOORE_THUMB, REINDEER_THUMB, RIDERS_THUMB):
+    for thumb in (MOORE_THUMB, REINDEER_THUMB, RIDERS_THUMB, HOGAN_PHOTO, PLANET_JPG):
         web.pages[thumb] = (200, "image/jpeg", JPEG)
-    web.pages[LOGO_THUMB] = (200, "image/png", b"\x89PNG fake")
+    for thumb in (DIAGRAM_THUMB, HOGAN_LOGO, LOGO_ONLY, CHART_PNG, TITLE_CARD_PNG):
+        web.pages[thumb] = (200, "image/png", b"\x89PNG fake")
     return queries
 
 
@@ -191,7 +223,47 @@ def test_nothing_found_returns_none(wiki_api):
 
 
 def test_svg_thumbnails_are_png(wiki_api):
-    assert util.get_img_from_wiki("Some Logo", 5).endswith("wiki5.png")
+    assert util.get_img_from_wiki("Some Diagram", 5).endswith("wiki5.png")
+
+
+def test_logo_lead_image_skipped_in_favor_of_photo(wiki_api):
+    path = util.get_img_from_wiki("Hogan's Heroes", 2)
+
+    assert util.wiki_image_url("Hogan's Heroes") == HOGAN_PHOTO
+    assert path.endswith("wiki2.jpg")
+
+
+def test_logo_only_page_returns_none(wiki_api):
+    assert util.get_img_from_wiki("Acme Corp", 1) is None
+
+
+def test_photo_preferred_over_png_lead_image(wiki_api):
+    assert util.wiki_image_url("Kepler-22b") == PLANET_JPG
+    assert util.get_img_from_wiki("Kepler-22b", 4).endswith("wiki4.jpg")
+
+
+def test_non_photo_containing_response_text_is_skipped(wiki_api):
+    assert util.get_img_from_wiki("Seinfeld", 6) is None
+
+
+@pytest.mark.parametrize(
+    ("filename", "query", "expected"),
+    [
+        ("400px-Hogan%27s_Heroes_logo.png", "Hogan's Heroes", True),
+        ("400px-Show_TitleCard.jpg", "Some Show", True),
+        ("400px-Album_cover.jpg", "Abbey Road", True),
+        ("400px-Movie_poster.jpg", "Jaws", True),
+        ("400px-Welcome_sign.jpg", "Las Vegas", True),
+        ("400px-Event_banner.jpg", "Olympics", True),
+        ("400px-Brand_wordmark.svg.png", "Nike", True),
+        ("400px-Bridge_redesign.jpg", "Golden Gate Bridge", False),
+        ("400px-Discovery_shuttle.jpg", "Space Shuttle", False),
+        ("500px-Julianne_Moore.jpg", "Julianne Moore", False),
+    ],
+)
+def test_is_revealing_image(filename, query, expected):
+    url = "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/aa/" + filename + UTM
+    assert util.is_revealing_image(url, query) is expected
 
 
 def test_api_failure_returns_none(web, monkeypatch):
